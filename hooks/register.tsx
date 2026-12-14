@@ -56,12 +56,16 @@ const CONFIRM_MS = 5000
 const ensureLook = async ($: any): Promise<void> => {
   const sid = await $.session.id()
   if ((await read($, themeSession)) === sid) return
-  await update($, themeSession, () => sid)
   const saved = await $.store.get('scheme')
   const mode: Scheme = saved === 'light' || saved === 'dark' ? saved : 'auto'
   await update($, scheme, () => mode)
   const set = await $.theme.set(lookFor(mode))
-  if (!set.isDrawn) $.ui.status(set.reason)
+  // Помечаем сессию только когда тема правда нарисована: окно новой сессии после /clear
+  // может быть ещё не готово — тогда повторим на следующем событии.
+  if (set.isDrawn) {
+    await update($, themeSession, () => sid)
+    $.ui.status(undefined)
+  } else $.ui.status(set.reason)
 }
 
 export const register: Register = on => {
@@ -70,6 +74,31 @@ export const register: Register = on => {
     if (unpainted !== undefined) $.ui.toast(unpainted)
     await ensureLook($)
     return next(e)
+  })
+
+  // /clear завершает сессию: забываем отметку, чтобы новая поставила тему заново,
+  // даже если её id прочитается не сразу.
+  on('session.end', async ($, e, next) => {
+    if (e.reason === 'clear') {
+      try {
+        await update($, themeSession, () => null)
+      } catch {
+        // не мешаем завершению
+      }
+    }
+    return next(e)
+  })
+
+  // Окно подключилось к сессии (после /clear — заново) или кончился ход — ещё попытка, если тема не встала.
+  on('session.attach', async ($, e, next) => {
+    const r = await next(e)
+    ensureLook($).catch(() => undefined)
+    return r
+  })
+  on('turn.complete', async ($, e, next) => {
+    const r = await next(e)
+    ensureLook($).catch(() => undefined)
+    return r
   })
 
   // /clear, набранный руками или нажатый кнопкой, — сразу после него ставим тему новой сессии.
